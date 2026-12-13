@@ -166,7 +166,12 @@ HEADER
 
   for session in "${session_order[@]}"; do
     echo "# === Session: $session ==="
-    echo "tmux has-session -t \"$session\" 2>/dev/null && tmux kill-session -t \"$session\""
+    # Rebuild the first session; recreate any other session only when it is missing
+    if [[ "$session" == "${session_order[0]}" ]]; then
+      echo "tmux has-session -t \"$session\" 2>/dev/null && tmux kill-session -t \"$session\""
+    else
+      echo "if ! tmux has-session -t \"$session\" 2>/dev/null; then"
+    fi
     echo ""
 
     read -ra wins <<< "${session_wins[$session]}"
@@ -227,6 +232,7 @@ HEADER
 
     echo ""
     echo "tmux select-window -t \"$session:1\""
+    [[ "$session" == "${session_order[0]}" ]] || echo "fi"
     echo ""
   done
 
