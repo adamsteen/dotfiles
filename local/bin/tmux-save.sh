@@ -202,7 +202,7 @@ HEADER
         fi
         if [[ "$has_shell" == "1" ]]; then
           split_dir="${win_split_dir[$win]:-$dir}"
-          echo "tmux split-window -h -t \"$session:1\" -c \"$split_dir\""
+          printf 'tmux split-window -h -t "%s" -c %q\n' "$session:1" "$split_dir"
           emit_restore_cmd "$session:1.2" "${win_split_cmd[$win]:-}"
           echo "tmux select-pane -t \"$session:1.1\""
         fi
@@ -221,7 +221,7 @@ HEADER
         fi
         if [[ "$has_shell" == "1" ]]; then
           split_dir="${win_split_dir[$win]:-$dir}"
-          echo "tmux split-window -h -t \"$session:$win_num\" -c \"$split_dir\""
+          printf 'tmux split-window -h -t "%s" -c %q\n' "$session:$win_num" "$split_dir"
           emit_restore_cmd "$session:$win_num.2" "${win_split_cmd[$win]:-}"
           echo "tmux select-pane -t \"$session:$win_num.1\""
         fi
