@@ -14,7 +14,7 @@ if ! tmux info &>/dev/null; then
 fi
 
 # Collect pane data (tab-delimited so paths/names with spaces survive)
-mapfile -t panes < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}	#{pane_current_command}	#{pane_current_path}	#{window_id}	#{window_name}')
+mapfile -t panes < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}	#{pane_current_command}	#{pane_current_path}	#{window_id}	#{window_name}	#{@restore-cmd}')
 
 if [[ ${#panes[@]} -eq 0 ]]; then
   echo "Error: no tmux panes found." >&2
@@ -34,12 +34,14 @@ declare -A win_name         # window -> tmux window name
 declare -A win_cmds         # window -> space-separated pane commands
 declare -A win_has_claude   # window -> 1 if any pane runs claude
 declare -A win_has_shell    # window -> 1 if any pane is a shell
+declare -A win_split_dir    # window -> directory of the first non-claude pane
+declare -A win_split_cmd    # window -> @restore-cmd of the first non-claude pane
 declare -a win_order        # ordered list of session:window keys
 declare -A seen_sessions    # track session order
 declare -a session_order    # ordered list of session names
 
 for line in "${panes[@]}"; do
-  IFS=$'\t' read -r pane_id cmd path win_id_field win_name_field <<< "$line"
+  IFS=$'\t' read -r pane_id cmd path win_id_field win_name_field restore_cmd <<< "$line"
   win="${pane_id%.*}"       # session:window
   session="${win%%:*}"      # session name
 
@@ -67,6 +69,10 @@ for line in "${panes[@]}"; do
   if is_claude "$cmd"; then
     win_has_claude["$win"]=1
   else
+    if [[ -z "${win_has_shell[$win]+x}" ]]; then
+      win_split_dir["$win"]="$path"
+      win_split_cmd["$win"]="$restore_cmd"
+    fi
     win_has_shell["$win"]=1
   fi
 done
@@ -120,6 +126,18 @@ label_for() {
     gen_name "$dir"
   fi
 }
+
+# Print a send-keys line that reruns a pane's @restore-cmd (set with: tmux set -p @restore-cmd '<cmd>')
+emit_restore_cmd() {
+  local target="$1" rcmd="$2"
+  [[ -n "$rcmd" ]] || return 0
+  printf 'tmux set -p -t "%s" @restore-cmd %q\n' "$target" "$rcmd"
+  printf 'tmux send-keys -t "%s" %q Enter\n' "$target" "$rcmd"
+}
+
+# Live background claude sessions as "<cwd>\t<sessionId>"; empty when claude is missing or fails
+mapfile -t bg_sessions < <(claude agents --json 2>/dev/null \
+  | jq -r '.[] | select(.kind == "background") | [.cwd, .sessionId] | @tsv' 2>/dev/null || true)
 
 # Build per-session window lists
 declare -A session_wins  # session -> space-separated window keys
@@ -178,7 +196,9 @@ HEADER
           fi
         fi
         if [[ "$has_shell" == "1" ]]; then
-          echo "tmux split-window -h -t \"$session:1\" -c \"$dir\""
+          split_dir="${win_split_dir[$win]:-$dir}"
+          echo "tmux split-window -h -t \"$session:1\" -c \"$split_dir\""
+          emit_restore_cmd "$session:1.2" "${win_split_cmd[$win]:-}"
           echo "tmux select-pane -t \"$session:1.1\""
         fi
         first=0
@@ -195,7 +215,9 @@ HEADER
           fi
         fi
         if [[ "$has_shell" == "1" ]]; then
-          echo "tmux split-window -h -t \"$session:$win_num\" -c \"$dir\""
+          split_dir="${win_split_dir[$win]:-$dir}"
+          echo "tmux split-window -h -t \"$session:$win_num\" -c \"$split_dir\""
+          emit_restore_cmd "$session:$win_num.2" "${win_split_cmd[$win]:-}"
           echo "tmux select-pane -t \"$session:$win_num.1\""
         fi
       fi
@@ -207,6 +229,15 @@ HEADER
     echo "tmux select-window -t \"$session:1\""
     echo ""
   done
+
+  if [[ ${#bg_sessions[@]} -gt 0 ]]; then
+    echo "# === Background claude sessions ==="
+    for bg in "${bg_sessions[@]}"; do
+      IFS=$'\t' read -r bg_cwd bg_sid <<< "$bg"
+      printf '(cd %q && claude --bg --resume %q) || true\n' "$bg_cwd" "$bg_sid"
+    done
+    echo ""
+  fi
 
   # Attach to first session
   echo "# Attach to first session"
