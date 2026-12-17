@@ -13,8 +13,9 @@ if ! tmux info &>/dev/null; then
   exit 1
 fi
 
-# Collect pane data (tab-delimited so paths/names with spaces survive)
-mapfile -t panes < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}	#{pane_current_command}	#{pane_current_path}	#{window_id}	#{window_name}	#{@restore-cmd}')
+# Collect pane data, split on US (\x1f) so empty fields and spaces survive
+sep=$'\x1f'
+mapfile -t panes < <(tmux list-panes -a -F "#{session_name}:#{window_index}.#{pane_index}${sep}#{pane_current_command}${sep}#{pane_current_path}${sep}#{window_name}${sep}#{@restore-cmd}${sep}#{@claude-session}")
 
 if [[ ${#panes[@]} -eq 0 ]]; then
   echo "Error: no tmux panes found." >&2
@@ -29,10 +30,10 @@ is_claude() {
 # Parse panes into per-window data
 # Keys use session:window as identifier
 declare -A win_dir          # window -> directory (from first pane)
-declare -A win_id           # window -> tmux window id
 declare -A win_name         # window -> tmux window name
 declare -A win_cmds         # window -> space-separated pane commands
 declare -A win_has_claude   # window -> 1 if any pane runs claude
+declare -A win_sid          # window -> @claude-session of the first claude pane
 declare -A win_has_shell    # window -> 1 if any pane is a shell
 declare -A win_split_dir    # window -> directory of the first non-claude pane
 declare -A win_split_cmd    # window -> @restore-cmd of the first non-claude pane
@@ -41,7 +42,7 @@ declare -A seen_sessions    # track session order
 declare -a session_order    # ordered list of session names
 
 for line in "${panes[@]}"; do
-  IFS=$'\t' read -r pane_id cmd path win_id_field win_name_field restore_cmd <<< "$line"
+  IFS="$sep" read -r pane_id cmd path win_name_field restore_cmd claude_sid <<< "$line"
   win="${pane_id%.*}"       # session:window
   session="${win%%:*}"      # session name
 
@@ -56,10 +57,9 @@ for line in "${panes[@]}"; do
     win_order+=("$win")
   fi
 
-  # First pane sets directory, window id and name for the window
+  # First pane sets directory and name for the window
   if [[ -z "${win_dir[$win]+x}" ]]; then
     win_dir["$win"]="$path"
-    win_id["$win"]="$win_id_field"
     win_name["$win"]="$win_name_field"
   fi
 
@@ -67,6 +67,9 @@ for line in "${panes[@]}"; do
   win_cmds["$win"]="${win_cmds[$win]:-} $cmd"
 
   if is_claude "$cmd"; then
+    # Keep only a UUID-shaped id; the restore script runs it as shell.
+    [[ "$claude_sid" =~ ^[0-9a-f-]+$ ]] || claude_sid=""
+    [[ -z "${win_has_claude[$win]+x}" ]] && win_sid["$win"]="$claude_sid"
     win_has_claude["$win"]=1
   else
     if [[ -z "${win_has_shell[$win]+x}" ]]; then
@@ -76,15 +79,6 @@ for line in "${panes[@]}"; do
     win_has_shell["$win"]=1
   fi
 done
-
-# Load window-id -> session-id map produced by the claude tmux-sync hook
-declare -A wid_to_sid
-map_file="$HOME/.config/tmux-restore/session-map"
-if [[ -f "$map_file" ]]; then
-  while IFS=$'\t' read -r wid sid; do
-    [[ -n "$wid" ]] && wid_to_sid["$wid"]="$sid"
-  done < "$map_file"
-fi
 
 # Truncate to MAX_NAME_LEN, appending "..." when the name is longer
 truncate_name() {
@@ -183,7 +177,7 @@ HEADER
       name=$(label_for "$win" "$dir")
       has_claude="${win_has_claude[$win]:-0}"
       has_shell="${win_has_shell[$win]:-0}"
-      sid="${wid_to_sid[${win_id[$win]}]:-}"
+      sid="${win_sid[$win]:-}"
 
       if [[ $first -eq 1 ]]; then
         echo "# Window $win_num: $name"
